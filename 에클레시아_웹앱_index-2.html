@@ -1,0 +1,339 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>에클레시아 기도모임 시간표</title>
+
+<!-- Firebase SDK -->
+<script type="module">
+  import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-app.js";
+  import { getFirestore, doc, onSnapshot, setDoc } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-firestore.js";
+  import { getAuth, signInWithEmailAndPassword, signOut, onAuthStateChanged } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-auth.js";
+
+  const firebaseConfig = {
+    apiKey: "AIzaSyC469Z5bB5Q8GTFWOMBQkgiVD1pao3fucw",
+    authDomain: "ecclesia-app-71245.firebaseapp.com",
+    projectId: "ecclesia-app-71245",
+    storageBucket: "ecclesia-app-71245.firebasestorage.app",
+    messagingSenderId: "781306745358",
+    appId: "1:781306745358:web:83fd9d0680d85ef8fea25f"
+  };
+
+  const app = initializeApp(firebaseConfig);
+  const db = getFirestore(app);
+  const auth = getAuth(app);
+  const DATA_DOC = doc(db, "timetable", "main");
+
+  // Firebase → App 연결
+  window.__fb = { DATA_DOC, onSnapshot, setDoc, auth, signInWithEmailAndPassword, signOut, onAuthStateChanged };
+</script>
+
+<!-- React -->
+<script crossorigin src="https://unpkg.com/react@18/umd/react.production.min.js"></script>
+<script crossorigin src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js"></script>
+<script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+
+<style>
+  *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body { background: #f0f2f5; font-family: -apple-system, 'Malgun Gothic', 'Apple SD Gothic Neo', sans-serif; }
+  body { padding: 16px; }
+
+  .sync-dot {
+    width: 7px; height: 7px; border-radius: 50%;
+    display: inline-block; margin-right: 4px;
+  }
+  .sync-dot.connected { background: #22c55e; box-shadow: 0 0 0 2px rgba(34,197,94,0.25); }
+  .sync-dot.disconnected { background: #ef4444; }
+  .sync-dot.syncing { background: #f59e0b; animation: pulse 1s infinite; }
+
+  @keyframes pulse { 0%,100%{opacity:1} 50%{opacity:0.4} }
+
+  @media print {
+    .no-print { display: none !important; }
+    body { padding: 0; background: #fff; }
+    .card { border: none !important; box-shadow: none !important; }
+  }
+</style>
+</head>
+<body>
+<div id="root"></div>
+
+<script type="text/babel" data-presets="react">
+const { useState, useEffect, useRef } = React;
+
+const DAYS = ["MON","TUE","WED","THU","FRI"];
+const DAYF = ["MONDAY","TUESDAY","WEDNESDAY","THURSDAY","FRIDAY"];
+const PER = [
+  { k:"morning",   l:"오전", c:"#F9A825" },
+  { k:"lunch",     l:"점심", c:"#42A5F5" },
+  { k:"afternoon", l:"오후", c:"#AB47BC" },
+  { k:"evening",   l:"저녁", c:"#5C6BC0" },
+];
+
+const DEFAULT_DATA = {
+  "MON-morning":[{t:"8:00-8:30",s:"소명고",r:"(소명홀)",h:1},{t:"8:00",s:"태랑중",r:"(진로교육실)",h:0}],
+  "TUE-morning":[{t:"8:00-8:30",s:"소명고",r:"(소명홀)",h:1}],
+  "WED-morning":[{t:"7:35",s:"돌마고",r:"(2층 음악실)",h:1},{t:"7:45",s:"송림고",r:"(음악실)",h:1},{t:"8:00-8:30",s:"소명고",r:"(소명홀)",h:1},{t:"8:00",s:"내정중",r:"(진로교과실)",h:0},{t:"8:00",s:"서현중",r:"(기가실)",h:0},{t:"8:00",s:"성일중",r:"(본관과학실)",h:0},{t:"8:00",s:"샛별중",r:"(음악실)",h:0},{t:"8:00",s:"하탑중",r:"(과학실)",h:0}],
+  "THU-morning":[{t:"7:50",s:"동탄고",r:"(동탄시온교회 1층 예배당)",h:1},{t:"8:00-8:30",s:"소명고",r:"(소명홀)",h:1},{t:"8:00",s:"신백현중",r:"(어학실)",h:0},{t:"8:20",s:"분당중",r:"(음악실)",h:0}],
+  "FRI-morning":[{t:"7:50",s:"보평중",r:"(무용실)",h:0},{t:"8:00-8:30",s:"소명고",r:"(소명홀)",h:1}],
+  "MON-lunch":[{t:"12:30",s:"광남중",r:"(시청각실)",h:0},{t:"13:00",s:"이매중",r:"(미래정보실)",h:0}],
+  "TUE-lunch":[{t:"13:00",s:"상현중",r:"(5층협의실3)",h:0},{t:"13:20-13:35",s:"성남외고",r:"(진로상담실)",h:1}],
+  "WED-lunch":[{t:"12:50",s:"양영중",r:"(음악실)",h:0},{t:"13:00",s:"대지중",r:"(4층 기술실)",h:0},{t:"13:00",s:"치동중",r:"(과학실)",h:0},{t:"13:05-13:25",s:"분당중앙고",r:"(음악실)",h:1}],
+  "THU-lunch":[{t:"12:00-12:20",s:"야탑고",r:"(경암홀 3층 소회의실)",h:1},{t:"12:10-12:30",s:"분당영덕여고",r:"(도서관 3층 소강당)",h:1},{t:"12:55",s:"운중중",r:"(음악실)",h:0},{t:"13:10",s:"보라중",r:"(시청각실)",h:0},{t:"13:20",s:"양영디고",r:"(미술실)",h:1},{t:"13:20-13:35",s:"성남외고",r:"(진로상담실)",h:1}],
+  "FRI-lunch":[{t:"12:30",s:"광남중",r:"(시청각실)",h:0},{t:"12:50",s:"송림중",r:"(3층협동학습실)",h:0},{t:"13:00",s:"광교중",r:"(음악실)",h:0},{t:"13:10",s:"현암중",r:"(과학실)",h:0}],
+  "MON-afternoon":[{t:"15:20",s:"홍천중",r:"(학교운영위원회의실)",h:0},{t:"15:30",s:"판교중",r:"(영어도서실)",h:0}],
+  "TUE-afternoon":[],"WED-afternoon":[{t:"14:30",s:"청림중",r:"(격주 운영, 음악실)",h:0},{t:"15:00",s:"수내중",r:"(2-6 교실)",h:0}],
+  "THU-afternoon":[],"FRI-afternoon":[{t:"15:10",s:"휘문중",r:"(학생회실)",h:0},{t:"15:30-16:20",s:"운중고",r:"(4층 2-1 교실)",h:1},{t:"15:35-16:00",s:"죽전고",r:"(3-8 교실)",h:1},{t:"15:40",s:"이매고",r:"(파리바게트 분당코오롱점)",h:1}],
+  "MON-evening":[{t:"18:30-18:55",s:"동탄국제고",r:"(지혜관 2층 A라인 라운지)",h:1}],
+  "TUE-evening":[{t:"18:30-18:55",s:"동탄국제고",r:"(지혜관 2층 A라인 라운지)",h:1}],
+  "WED-evening":[],"THU-evening":[{t:"18:30-18:55",s:"동탄국제고",r:"(지혜관 2층 A라인 라운지)",h:1}],
+  "FRI-evening":[],
+};
+
+function App() {
+  const [data, setData]   = useState(DEFAULT_DATA);
+  const [logo, setLogo]   = useState(false);
+  const [sel, setSel]     = useState(null);
+  const [form, setForm]   = useState({t:"",s:"",r:"",h:0});
+  const [ei, setEi]       = useState(-1);
+  const [syncStatus, setSyncStatus] = useState("disconnected");
+  const [fbReady, setFbReady] = useState(false);
+  const [user, setUser]   = useState(null);
+  const [showLogin, setShowLogin] = useState(false);
+  const [loginForm, setLoginForm] = useState({email:"", password:""});
+  const [loginError, setLoginError] = useState("");
+  const [loginLoading, setLoginLoading] = useState(false);
+  const localRef = useRef(null);
+
+  // Firebase 연결 + 로그인 상태 감지
+  useEffect(() => {
+    const check = setInterval(() => {
+      if (window.__fb) {
+        clearInterval(check);
+        setFbReady(true);
+        const { DATA_DOC, onSnapshot, setDoc, auth, onAuthStateChanged } = window.__fb;
+
+        // 로그인 상태 감지
+        onAuthStateChanged(auth, (u) => setUser(u));
+
+        // 실시간 리스너
+        onSnapshot(DATA_DOC, (snap) => {
+          if (snap.exists()) {
+            setData(snap.data());
+            setSyncStatus("connected");
+          } else {
+            setDoc(DATA_DOC, DEFAULT_DATA);
+            setSyncStatus("connected");
+          }
+        }, (err) => {
+          console.error(err);
+          setSyncStatus("disconnected");
+        });
+      }
+    }, 300);
+    return () => clearInterval(check);
+  }, []);
+
+  const handleLogin = async () => {
+    if (!loginForm.email || !loginForm.password) return;
+    setLoginLoading(true);
+    setLoginError("");
+    try {
+      await window.__fb.signInWithEmailAndPassword(window.__fb.auth, loginForm.email, loginForm.password);
+      setShowLogin(false);
+      setLoginForm({email:"", password:""});
+    } catch(e) {
+      setLoginError("이메일 또는 비밀번호가 올바르지 않습니다.");
+    }
+    setLoginLoading(false);
+  };
+
+  const handleLogout = () => window.__fb.signOut(window.__fb.auth);
+
+  // Firestore에 저장
+  const persist = (nd) => {
+    setData(nd);
+    if (window.__fb) {
+      setSyncStatus("syncing");
+      window.__fb.setDoc(window.__fb.DATA_DOC, nd)
+        .then(() => setSyncStatus("connected"))
+        .catch(() => setSyncStatus("disconnected"));
+    }
+  };
+
+  const add  = (k) => { if(!user) return; setSel(k); setEi(-1); setForm({t:"",s:"",r:"",h:0}); };
+  const edit = (k,i,ev) => { if(!user) return; ev.stopPropagation(); setSel(k); setEi(i); setForm({...data[k][i]}); };
+
+  const syncLabel = { connected:"실시간 연결됨", disconnected:"연결 안됨", syncing:"저장 중…" }[syncStatus];
+
+  return (
+    <div style={{fontFamily:"-apple-system,'Malgun Gothic',sans-serif",fontSize:13,maxWidth:1100,margin:"0 auto"}}>
+
+      {/* 툴바 */}
+      <div className="no-print" style={{display:"flex",alignItems:"center",gap:8,marginBottom:8,flexWrap:"wrap"}}>
+        <strong style={{color:"#1a5c3a",fontSize:15}}>📋 시간표 편집기</strong>
+
+        <span style={{fontSize:11,color:"#555",display:"flex",alignItems:"center"}}>
+          <span className={`sync-dot ${syncStatus}`}/>
+          {syncLabel}
+        </span>
+
+        {user ? (
+          <>
+            <button onClick={()=>setLogo(!logo)} style={{padding:"4px 10px",borderRadius:6,border:"1px solid #ccc",cursor:"pointer",fontSize:11,background:logo?"#1a5c3a":"#fff",color:logo?"#fff":"#333",fontWeight:600}}>{logo?"✓ 로고":"로고 숨김"}</button>
+            <button onClick={()=>window.print()} style={{padding:"4px 10px",borderRadius:6,border:"1px solid #ccc",cursor:"pointer",fontSize:11,background:"#fff"}}>🖨️ 인쇄/PDF</button>
+            <span style={{fontSize:10,color:"#888"}}>{user.email}</span>
+            <button onClick={handleLogout} style={{padding:"4px 10px",borderRadius:6,border:"1px solid #ddd",cursor:"pointer",fontSize:11,background:"#fff",color:"#666"}}>로그아웃</button>
+            <span style={{fontSize:10,color:"#999"}}>셀 클릭→추가 | 항목 클릭→수정</span>
+          </>
+        ) : (
+          <>
+            <button onClick={()=>window.print()} style={{padding:"4px 10px",borderRadius:6,border:"1px solid #ccc",cursor:"pointer",fontSize:11,background:"#fff"}}>🖨️ 인쇄/PDF</button>
+            <button onClick={()=>setShowLogin(true)} style={{padding:"4px 10px",borderRadius:6,border:"1px solid #1a5c3a",cursor:"pointer",fontSize:11,background:"#1a5c3a",color:"#fff",fontWeight:600}}>🔐 관리자 로그인</button>
+          </>
+        )}
+      </div>
+
+      {/* 시간표 카드 */}
+      <div className="card" style={{background:"#fff",borderRadius:10,overflow:"hidden",border:"1px solid #e0e0e0",boxShadow:"0 2px 8px rgba(0,0,0,0.06)"}}>
+
+        {/* 헤더 */}
+        <div style={{background:"linear-gradient(135deg,#1a5c3a,#2d8f5e,#3baa70)",padding:"12px 18px",display:"flex",alignItems:"center",justifyContent:"space-between"}}>
+          <div style={{display:"flex",alignItems:"center",gap:10}}>
+            <span style={{fontSize:20,color:"rgba(255,255,255,0.9)"}}>✝</span>
+            <div>
+              <div style={{fontSize:16,fontWeight:900,color:"#fff"}}>에클레시아 기도모임 학교별 시간표</div>
+              <div style={{fontSize:7,color:"rgba(255,255,255,0.6)",letterSpacing:2}}>ECCLESIA SCHOOL PRAYER MEETING TIMETABLE</div>
+            </div>
+          </div>
+          {logo && (
+            <div style={{textAlign:"center",background:"rgba(255,255,255,0.1)",border:"1.5px solid rgba(255,255,255,0.2)",borderRadius:10,padding:"5px 16px 4px"}}>
+              <div style={{fontSize:7,color:"rgba(255,255,255,0.7)",letterSpacing:3}}>분 당 우 리 교 회</div>
+              <div style={{fontSize:26,fontWeight:700,color:"#fff",fontFamily:"Georgia,serif",lineHeight:1}}>
+                <span style={{color:"#7DDFB0"}}>:</span>Deligh<span style={{color:"#7DDFB0",fontSize:20}}>†</span>
+              </div>
+              <div style={{fontSize:8,color:"#fff",fontWeight:700,letterSpacing:4,background:"rgba(125,223,176,0.25)",padding:"1px 8px",borderRadius:8,marginTop:2}}>송림청소년부</div>
+            </div>
+          )}
+        </div>
+
+        {/* 테이블 */}
+        <div style={{padding:"6px 6px 8px",overflowX:"auto"}}>
+          <table style={{width:"100%",borderCollapse:"separate",borderSpacing:2,tableLayout:"fixed",minWidth:600}}>
+            <thead>
+              <tr>
+                <th style={{width:30}}/>
+                {DAYF.map(d=>(
+                  <th key={d} style={{background:"#e8f5ee",color:"#1a5c3a",fontWeight:700,fontSize:9,letterSpacing:1,padding:"5px 2px",borderRadius:4,textAlign:"center",border:"1px solid #c5e0d0"}}>{d}</th>
+                ))}
+              </tr>
+            </thead>
+            <tbody>
+              {PER.map(p=>(
+                <tr key={p.k}>
+                  <td style={{writingMode:"vertical-lr",textOrientation:"upright",fontWeight:900,fontSize:11,letterSpacing:5,textAlign:"center",padding:"5px 1px",borderRadius:4,color:"#fff",background:p.c,width:30}}>{p.l}</td>
+                  {DAYS.map(day=>{
+                    const k=`${day}-${p.k}`, ent=data[k]||[];
+                    return (
+                      <td key={k} onClick={()=>add(k)} style={{verticalAlign:"top",padding:"4px 5px",borderRadius:4,background:ent.length?"#fafcfb":"#f5f7f5",border:ent.length?"1px solid #e0ebe3":"1px dashed #dde5dd",cursor:"pointer",fontSize:11}}>
+                        {ent.map((e,i)=>(
+                          <div key={i} onClick={ev=>edit(k,i,ev)}
+                            style={{marginBottom:i<ent.length-1?2:0,paddingBottom:i<ent.length-1?2:0,borderBottom:i<ent.length-1?"1px solid #eef3ee":"none",borderRadius:2,padding:"1px 2px",lineHeight:1.55,cursor:"pointer"}}
+                            onMouseEnter={ev=>ev.currentTarget.style.background="#e8f5ee"}
+                            onMouseLeave={ev=>ev.currentTarget.style.background="transparent"}>
+                            <span style={{fontWeight:600,fontSize:9.5,color:"#1a5c3a"}}>{e.t} </span>
+                            <span style={{fontWeight:700,fontSize:11,color:e.h?"#1B3A6B":"#D35400"}}>{e.s}</span>
+                            {e.r&&<span style={{fontSize:8.5,color:"#7a9a86"}}> {e.r}</span>}
+                          </div>
+                        ))}
+                        {!ent.length&&<div style={{color:"#ccc",fontSize:9,textAlign:"center",padding:3}}>+</div>}
+                      </td>
+                    );
+                  })}
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+
+        {/* 풋터 */}
+        <div style={{background:"#f5f9f6",borderTop:"1px solid #d4eddf",padding:"5px 18px",display:"flex",justifyContent:"space-between",fontSize:8,color:"#5a7a66"}}>
+          <span>✝ 학교 안에서 모여 기도하는 학생들을 위해 함께 기도해 주세요</span>
+          <div style={{display:"flex",gap:8}}>
+            <span style={{display:"flex",alignItems:"center",gap:3}}><span style={{width:6,height:6,borderRadius:2,background:"#D35400",display:"inline-block"}}/>중학교</span>
+            <span style={{display:"flex",alignItems:"center",gap:3}}><span style={{width:6,height:6,borderRadius:2,background:"#1B3A6B",display:"inline-block"}}/>고등학교</span>
+          </div>
+        </div>
+      </div>
+
+      {/* 편집 모달 */}
+      {sel && user && (
+        <div style={{position:"fixed",top:0,left:0,right:0,bottom:0,background:"rgba(0,0,0,0.45)",display:"flex",alignItems:"center",justifyContent:"center",zIndex:999}} onClick={()=>setSel(null)}>
+          <div onClick={e=>e.stopPropagation()} style={{background:"#fff",borderRadius:14,padding:18,width:300,boxShadow:"0 16px 48px rgba(0,0,0,0.2)"}}>
+            <div style={{fontSize:14,fontWeight:800,color:"#1a5c3a",marginBottom:12}}>{ei>=0?"✏️ 수정":"➕ 추가"}</div>
+            {[{l:"시간",k:"t",p:"예: 8:00-8:30"},{l:"학교명",k:"s",p:"예: 소명고"},{l:"장소",k:"r",p:"예: (음악실)"}].map(f=>(
+              <div key={f.k} style={{marginBottom:7}}>
+                <div style={{fontSize:10,fontWeight:600,color:"#555",marginBottom:2}}>{f.l}</div>
+                <input value={form[f.k]} onChange={e=>setForm({...form,[f.k]:e.target.value})} placeholder={f.p}
+                  style={{width:"100%",padding:"6px 8px",borderRadius:6,border:"1px solid #ddd",fontSize:13,outline:"none"}}/>
+              </div>
+            ))}
+            <label style={{fontSize:11,fontWeight:600,color:"#555",display:"flex",alignItems:"center",gap:6,marginBottom:12,cursor:"pointer"}}>
+              <input type="checkbox" checked={!!form.h} onChange={e=>setForm({...form,h:e.target.checked?1:0})} style={{width:14,height:14,accentColor:"#1B3A6B"}}/>
+              고등학교 (남색)
+            </label>
+            <div style={{display:"flex",gap:6}}>
+              <button onClick={()=>{
+                if(!sel||!form.t||!form.s) return;
+                const nd={...data}, a=[...(nd[sel]||[])];
+                ei>=0 ? a[ei]={...form} : a.push({...form});
+                nd[sel]=a; persist(nd); setSel(null);
+              }} disabled={!form.t||!form.s} style={{flex:1,padding:8,borderRadius:6,border:"none",background:form.t&&form.s?"#1a5c3a":"#ccc",color:"#fff",fontSize:13,fontWeight:700,cursor:form.t&&form.s?"pointer":"not-allowed"}}>{ei>=0?"수정":"추가"}</button>
+              {ei>=0&&<button onClick={()=>{
+                const nd={...data}, a=[...nd[sel]]; a.splice(ei,1);
+                nd[sel]=a; persist(nd); setSel(null);
+              }} style={{padding:"8px 12px",borderRadius:6,border:"none",background:"#dc3545",color:"#fff",fontSize:13,fontWeight:700,cursor:"pointer"}}>삭제</button>}
+              <button onClick={()=>setSel(null)} style={{padding:"8px 12px",borderRadius:6,border:"1px solid #ddd",background:"#fff",color:"#666",fontSize:13,cursor:"pointer"}}>취소</button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* 로그인 모달 */}
+      {showLogin && (
+        <div style={{position:"fixed",top:0,left:0,right:0,bottom:0,background:"rgba(0,0,0,0.5)",display:"flex",alignItems:"center",justifyContent:"center",zIndex:1000}} onClick={()=>setShowLogin(false)}>
+          <div onClick={e=>e.stopPropagation()} style={{background:"#fff",borderRadius:16,padding:24,width:320,boxShadow:"0 20px 60px rgba(0,0,0,0.25)"}}>
+            <div style={{fontSize:15,fontWeight:800,color:"#1a5c3a",marginBottom:4}}>🔐 관리자 로그인</div>
+            <div style={{fontSize:11,color:"#999",marginBottom:16}}>편집 권한이 있는 계정으로 로그인하세요</div>
+            <div style={{marginBottom:10}}>
+              <div style={{fontSize:10,fontWeight:600,color:"#555",marginBottom:3}}>이메일</div>
+              <input type="email" value={loginForm.email} onChange={e=>setLoginForm({...loginForm,email:e.target.value})}
+                placeholder="admin@example.com"
+                style={{width:"100%",padding:"8px 10px",borderRadius:8,border:"1px solid #ddd",fontSize:13,outline:"none"}}/>
+            </div>
+            <div style={{marginBottom:14}}>
+              <div style={{fontSize:10,fontWeight:600,color:"#555",marginBottom:3}}>비밀번호</div>
+              <input type="password" value={loginForm.password} onChange={e=>setLoginForm({...loginForm,password:e.target.value})}
+                onKeyDown={e=>e.key==="Enter"&&handleLogin()}
+                placeholder="••••••••"
+                style={{width:"100%",padding:"8px 10px",borderRadius:8,border:"1px solid #ddd",fontSize:13,outline:"none"}}/>
+            </div>
+            {loginError && <div style={{fontSize:11,color:"#dc3545",marginBottom:10}}>{loginError}</div>}
+            <div style={{display:"flex",gap:8}}>
+              <button onClick={handleLogin} disabled={loginLoading} style={{flex:1,padding:"9px",borderRadius:8,border:"none",background:"#1a5c3a",color:"#fff",fontSize:13,fontWeight:700,cursor:"pointer"}}>
+                {loginLoading?"로그인 중…":"로그인"}
+              </button>
+              <button onClick={()=>setShowLogin(false)} style={{padding:"9px 14px",borderRadius:8,border:"1px solid #ddd",background:"#fff",color:"#666",fontSize:13,cursor:"pointer"}}>취소</button>
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+ReactDOM.createRoot(document.getElementById("root")).render(<App />);
+</script>
+</body>
+</html>
