@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-<title>에클레시아 기도모임 시간표</title>
+<title>에클레시아 기도모임</title>
 
 <!-- Firebase SDK -->
 <script type="module">
@@ -23,16 +23,13 @@
   const app = initializeApp(firebaseConfig);
   const db = getFirestore(app);
   const auth = getAuth(app);
-  const DATA_DOC = doc(db, "timetable", "main");
-  window.__fb = { DATA_DOC, onSnapshot, setDoc, auth, signInWithEmailAndPassword, signOut, onAuthStateChanged };
+  const TIMETABLE_DOC = doc(db, "timetable", "main");
+  const PRAYERS_DOC   = doc(db, "prayers", "main");
+  window.__fb = { TIMETABLE_DOC, PRAYERS_DOC, onSnapshot, setDoc, auth, signInWithEmailAndPassword, signOut, onAuthStateChanged };
 </script>
 
-<!-- html2canvas for PNG export -->
 <script src="https://cdnjs.cloudflare.com/ajax/libs/html2canvas/1.4.1/html2canvas.min.js"></script>
-<!-- SheetJS for Excel export -->
 <script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"></script>
-
-<!-- React -->
 <script crossorigin src="https://unpkg.com/react@18/umd/react.production.min.js"></script>
 <script crossorigin src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js"></script>
 <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
@@ -50,21 +47,35 @@
 
   .btn { padding: 6px 14px; border-radius: 7px; border: none; cursor: pointer; font-size: 13px; font-weight: 600; transition: opacity .15s; font-family: inherit; }
   .btn:hover { opacity: .82; }
-  .btn-green { background: #1a5c3a; color: #fff; }
-  .btn-outline { background: #fff; border: 1.5px solid #ccc; color: #444; }
-  .btn-red { background: #dc3545; color: #fff; }
+  .btn-green  { background: #1a5c3a; color: #fff; }
+  .btn-outline{ background: #fff; border: 1.5px solid #ccc; color: #444; }
+  .btn-red    { background: #dc3545; color: #fff; }
+  .btn-blue   { background: #2563eb; color: #fff; }
 
-  select, input[type=text], input[type=email], input[type=password] {
+  select, input[type=text], input[type=email], input[type=password], textarea {
     width: 100%; padding: 9px 11px; border-radius: 8px; border: 1.5px solid #ddd;
     font-size: 14px; outline: none; font-family: inherit;
   }
-  select:focus, input:focus { border-color: #1a5c3a; }
+  select:focus, input:focus, textarea:focus { border-color: #1a5c3a; }
+  textarea { resize: vertical; min-height: 120px; line-height: 1.6; }
+
+  .tab-btn { padding: 9px 24px; border: none; cursor: pointer; font-size: 14px; font-weight: 700; font-family: inherit; border-bottom: 3px solid transparent; background: transparent; color: #888; transition: all .15s; }
+  .tab-btn.active { color: #1a5c3a; border-bottom-color: #1a5c3a; }
+
+  .school-chip { padding: 7px 14px; border-radius: 20px; border: 1.5px solid #d0ddd5; background: #fff; cursor: pointer; font-size: 13px; font-weight: 600; color: #333; transition: all .15s; }
+  .school-chip:hover { background: #e8f5ee; border-color: #1a5c3a; }
+  .school-chip.selected { background: #1a5c3a; color: #fff; border-color: #1a5c3a; }
+  .school-chip.high { border-color: #bbc8e0; }
+  .school-chip.high:hover { background: #e8eef8; border-color: #1B3A6B; }
+  .school-chip.high.selected { background: #1B3A6B; border-color: #1B3A6B; }
+
+  .prayer-item { background: #fff; border-radius: 10px; padding: 14px 16px; border: 1px solid #e4ede6; margin-bottom: 8px; }
+  .prayer-item:hover { border-color: #b8d4c0; }
 
   @media print {
     @page { size: A3 landscape; margin: 10mm; }
     .no-print { display: none !important; }
-    html, body { background: #fff !important; padding: 0 !important; margin: 0 !important; }
-    #root > div { max-width: 100% !important; }
+    html, body { background: #fff !important; padding: 0 !important; }
     table { width: 100% !important; min-width: unset !important; font-size: 13px !important; }
     td, th { padding: 5px 6px !important; }
   }
@@ -108,8 +119,183 @@ const DEFAULT_DATA = {
   "FRI-evening":[],
 };
 
+// 시간표 데이터에서 학교 목록 추출 (중학교 가나다순 → 고등학교 가나다순)
+function extractSchools(data) {
+  const map = {};
+  Object.values(data).forEach(arr => arr.forEach(e => { if (e.s) map[e.s] = e.h; }));
+  const middle = Object.entries(map).filter(([,h])=>!h).map(([s])=>s).sort((a,b)=>a.localeCompare(b,'ko'));
+  const high   = Object.entries(map).filter(([,h])=> h).map(([s])=>s).sort((a,b)=>a.localeCompare(b,'ko'));
+  return { middle, high };
+}
+
+function fmtDate(iso) {
+  const d = new Date(iso);
+  const pad = n => String(n).padStart(2,'0');
+  return `${d.getFullYear()}.${pad(d.getMonth()+1)}.${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
+
+// ─────────────────────────────────────────
+// 기도제목 탭
+// ─────────────────────────────────────────
+function PrayerView({ data, user, prayers, setPrayers, persistPrayers }) {
+  const { middle, high } = extractSchools(data);
+  const [selSchool, setSelSchool] = useState(null);
+  const [showMemo, setShowMemo]   = useState(false);
+  const [memoText, setMemoText]   = useState("");
+  const [editId, setEditId]       = useState(null);
+
+  const schoolPrayers = selSchool ? (prayers[selSchool]||[]).slice().sort((a,b)=>b.createdAt.localeCompare(a.createdAt)) : [];
+
+  const openAdd = () => { setMemoText(""); setEditId(null); setShowMemo(true); };
+  const openEdit = (entry) => { setMemoText(entry.text); setEditId(entry.id); setShowMemo(true); };
+
+  const saveMemo = () => {
+    if (!memoText.trim() || !selSchool) return;
+    const nd = JSON.parse(JSON.stringify(prayers));
+    if (!nd[selSchool]) nd[selSchool] = [];
+    if (editId) {
+      nd[selSchool] = nd[selSchool].map(e => e.id===editId ? {...e, text:memoText.trim(), updatedAt:new Date().toISOString()} : e);
+    } else {
+      nd[selSchool].push({ id: Date.now()+"_"+Math.random().toString(36).slice(2), text:memoText.trim(), createdAt:new Date().toISOString() });
+    }
+    persistPrayers(nd);
+    setShowMemo(false);
+  };
+
+  const deleteEntry = (id) => {
+    if (!confirm("삭제할까요?")) return;
+    const nd = JSON.parse(JSON.stringify(prayers));
+    nd[selSchool] = (nd[selSchool]||[]).filter(e=>e.id!==id);
+    persistPrayers(nd);
+  };
+
+  const copyAll = () => {
+    if (!selSchool || !schoolPrayers.length) return;
+    const text = schoolPrayers.map((e,i)=>`[${i+1}] ${fmtDate(e.createdAt)}\n${e.text}`).join("\n\n");
+    navigator.clipboard.writeText(`${selSchool} 기도제목\n\n${text}`).then(()=>alert("복사되었습니다!"));
+  };
+
+  const downloadExcel = () => {
+    const rows = [["구분","학교","기도제목","작성일시"]];
+    const allSchools = [...middle.map(s=>({s,h:0})), ...high.map(s=>({s,h:1}))];
+    allSchools.forEach(({s,h}) => {
+      const list = (prayers[s]||[]).slice().sort((a,b)=>b.createdAt.localeCompare(a.createdAt));
+      if (list.length===0) {
+        rows.push([h?"고등학교":"중학교", s, "", ""]);
+      } else {
+        list.forEach(e => rows.push([h?"고등학교":"중학교", s, e.text, fmtDate(e.createdAt)]));
+      }
+    });
+    const ws = XLSX.utils.aoa_to_sheet(rows);
+    ws["!cols"] = [{wch:8},{wch:14},{wch:50},{wch:18}];
+    const wb = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(wb, ws, "기도제목");
+    XLSX.writeFile(wb, "에클레시아_기도제목.xlsx");
+  };
+
+  return (
+    <div>
+      {/* 상단 바 */}
+      <div style={{display:"flex",alignItems:"center",gap:8,marginBottom:14,flexWrap:"wrap"}}>
+        <strong style={{color:"#1a5c3a",fontSize:15}}>🙏 기도제목</strong>
+        <button className="btn btn-outline" onClick={downloadExcel}>📊 전체 엑셀 저장</button>
+        {selSchool && user && (
+          <>
+            <button className="btn btn-green" onClick={openAdd}>✏️ 기도제목 추가</button>
+            {schoolPrayers.length > 0 && <button className="btn btn-outline" onClick={copyAll}>📋 전체 복사</button>}
+          </>
+        )}
+      </div>
+
+      <div style={{display:"flex",gap:14,alignItems:"flex-start",flexWrap:"wrap"}}>
+
+        {/* 학교 목록 */}
+        <div style={{background:"#fff",borderRadius:12,padding:16,border:"1px solid #dde5dc",minWidth:200,flex:"0 0 auto"}}>
+          {middle.length > 0 && (
+            <>
+              <div style={{fontSize:11,fontWeight:700,color:"#C0390A",marginBottom:8,letterSpacing:1}}>중학교</div>
+              <div style={{display:"flex",flexDirection:"column",gap:5,marginBottom:14}}>
+                {middle.map(s=>(
+                  <button key={s} className={`school-chip ${selSchool===s?"selected":""}`} onClick={()=>setSelSchool(s)}>{s}</button>
+                ))}
+              </div>
+            </>
+          )}
+          {high.length > 0 && (
+            <>
+              <div style={{fontSize:11,fontWeight:700,color:"#1B3A6B",marginBottom:8,letterSpacing:1}}>고등학교</div>
+              <div style={{display:"flex",flexDirection:"column",gap:5}}>
+                {high.map(s=>(
+                  <button key={s} className={`school-chip high ${selSchool===s?"selected":""}`} onClick={()=>setSelSchool(s)}>{s}</button>
+                ))}
+              </div>
+            </>
+          )}
+        </div>
+
+        {/* 기도제목 목록 */}
+        <div style={{flex:1,minWidth:280}}>
+          {!selSchool ? (
+            <div style={{background:"#fff",borderRadius:12,padding:32,border:"1px solid #dde5dc",textAlign:"center",color:"#aaa",fontSize:14}}>
+              ← 왼쪽에서 학교를 선택하세요
+            </div>
+          ) : (
+            <div>
+              <div style={{fontSize:16,fontWeight:800,color:"#1a5c3a",marginBottom:12}}>
+                {selSchool}
+                <span style={{fontSize:12,fontWeight:500,color:"#999",marginLeft:8}}>{schoolPrayers.length}개</span>
+              </div>
+              {schoolPrayers.length === 0 ? (
+                <div style={{background:"#fff",borderRadius:12,padding:32,border:"1px dashed #dde5dc",textAlign:"center",color:"#bbb",fontSize:14}}>
+                  아직 기도제목이 없어요
+                  {user && <div style={{marginTop:8}}><button className="btn btn-green" onClick={openAdd}>✏️ 첫 기도제목 추가하기</button></div>}
+                </div>
+              ) : (
+                schoolPrayers.map(e=>(
+                  <div key={e.id} className="prayer-item">
+                    <div style={{display:"flex",justifyContent:"space-between",alignItems:"flex-start",marginBottom:8}}>
+                      <span style={{fontSize:11,color:"#999"}}>{fmtDate(e.createdAt)}{e.updatedAt&&" (수정됨)"}</span>
+                      {user && (
+                        <div style={{display:"flex",gap:6}}>
+                          <button className="btn btn-outline" onClick={()=>openEdit(e)} style={{padding:"3px 10px",fontSize:12}}>수정</button>
+                          <button className="btn btn-red" onClick={()=>deleteEntry(e.id)} style={{padding:"3px 10px",fontSize:12}}>삭제</button>
+                        </div>
+                      )}
+                    </div>
+                    <div style={{fontSize:14,lineHeight:1.7,whiteSpace:"pre-wrap",color:"#222"}}>{e.text}</div>
+                  </div>
+                ))
+              )}
+            </div>
+          )}
+        </div>
+      </div>
+
+      {/* 메모 모달 */}
+      {showMemo && (
+        <div style={{position:"fixed",top:0,left:0,right:0,bottom:0,background:"rgba(0,0,0,0.5)",display:"flex",alignItems:"center",justifyContent:"center",zIndex:999}} onClick={()=>setShowMemo(false)}>
+          <div onClick={e=>e.stopPropagation()} style={{background:"#fff",borderRadius:16,padding:24,width:420,boxShadow:"0 20px 60px rgba(0,0,0,0.25)"}}>
+            <div style={{fontSize:16,fontWeight:800,color:"#1a5c3a",marginBottom:4}}>{editId?"✏️ 기도제목 수정":"✏️ 기도제목 추가"}</div>
+            <div style={{fontSize:12,color:"#999",marginBottom:14}}>{selSchool}</div>
+            <textarea value={memoText} onChange={e=>setMemoText(e.target.value)} placeholder="기도제목을 입력하세요..." style={{marginBottom:14}}/>
+            <div style={{display:"flex",gap:8}}>
+              <button className="btn btn-green" onClick={saveMemo} disabled={!memoText.trim()} style={{flex:1,padding:"10px",fontSize:14,opacity:memoText.trim()?1:.45}}>저장</button>
+              <button className="btn btn-outline" onClick={()=>setShowMemo(false)} style={{padding:"10px 16px",fontSize:14}}>취소</button>
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+// ─────────────────────────────────────────
+// 메인 앱
+// ─────────────────────────────────────────
 function App() {
+  const [tab, setTab]     = useState("timetable");
   const [data, setData]   = useState(DEFAULT_DATA);
+  const [prayers, setPrayers] = useState({});
   const [logo, setLogo]   = useState(false);
   const [syncStatus, setSyncStatus] = useState("disconnected");
   const [user, setUser]   = useState(null);
@@ -118,11 +304,10 @@ function App() {
   const [form, setForm]         = useState(EMPTY_FORM);
   const [editKey, setEditKey]   = useState(null);
 
-  const [showLogin, setShowLogin]     = useState(false);
-  const savedEmail = typeof localStorage !== "undefined" ? localStorage.getItem("ecclesia_email")||"" : "";
-  const [loginForm, setLoginForm]     = useState({email:savedEmail, password:""});
-  const [rememberMe, setRememberMe]   = useState(!!savedEmail);
-  const [loginError, setLoginError]   = useState("");
+  const [showLogin, setShowLogin]       = useState(false);
+  const [loginForm, setLoginForm]       = useState({email: (()=>{ try{return localStorage.getItem("ecclesia_email")||"";}catch(e){return "";} })(), password:""});
+  const [rememberMe, setRememberMe]     = useState(!!(()=>{ try{return localStorage.getItem("ecclesia_email");}catch(e){return "";} })());
+  const [loginError, setLoginError]     = useState("");
   const [loginLoading, setLoginLoading] = useState(false);
 
   const tableRef = useRef(null);
@@ -131,12 +316,17 @@ function App() {
     const check = setInterval(() => {
       if (window.__fb) {
         clearInterval(check);
-        const { DATA_DOC, onSnapshot, setDoc, auth, onAuthStateChanged } = window.__fb;
+        const { TIMETABLE_DOC, PRAYERS_DOC, onSnapshot, setDoc, auth, onAuthStateChanged } = window.__fb;
         onAuthStateChanged(auth, u => setUser(u));
-        onSnapshot(DATA_DOC, snap => {
+
+        onSnapshot(TIMETABLE_DOC, snap => {
           if (snap.exists()) { setData(snap.data()); setSyncStatus("connected"); }
-          else { setDoc(DATA_DOC, DEFAULT_DATA); setSyncStatus("connected"); }
+          else { setDoc(TIMETABLE_DOC, DEFAULT_DATA); setSyncStatus("connected"); }
         }, () => setSyncStatus("disconnected"));
+
+        onSnapshot(PRAYERS_DOC, snap => {
+          if (snap.exists()) setPrayers(snap.data());
+        });
       }
     }, 300);
     return () => clearInterval(check);
@@ -146,257 +336,257 @@ function App() {
     setData(nd);
     if (window.__fb) {
       setSyncStatus("syncing");
-      window.__fb.setDoc(window.__fb.DATA_DOC, nd)
-        .then(() => setSyncStatus("connected"))
-        .catch(() => setSyncStatus("disconnected"));
+      window.__fb.setDoc(window.__fb.TIMETABLE_DOC, nd)
+        .then(()=>setSyncStatus("connected"))
+        .catch(()=>setSyncStatus("disconnected"));
     }
   };
 
-  const openAdd = () => { setForm(EMPTY_FORM); setEditKey(null); setShowForm(true); };
+  const persistPrayers = nd => {
+    setPrayers(nd);
+    if (window.__fb) window.__fb.setDoc(window.__fb.PRAYERS_DOC, nd);
+  };
 
-  const openEdit = (k, i, ev) => {
+  const openAdd  = () => { setForm(EMPTY_FORM); setEditKey(null); setShowForm(true); };
+  const openEdit = (k,i,ev) => {
     if (!user) return;
     ev.stopPropagation();
-    const [day, per] = k.split("-");
+    const [day,per] = k.split("-");
     const e = data[k][i];
-    setForm({ day, per, t:e.t, s:e.s, r:e.r||"", h:e.h });
-    setEditKey({ k, i });
-    setShowForm(true);
+    setForm({day,per,t:e.t,s:e.s,r:e.r||"",h:e.h});
+    setEditKey({k,i}); setShowForm(true);
   };
 
   const saveForm = () => {
-    if (!form.t || !form.s) return;
+    if (!form.t||!form.s) return;
     const k = `${form.day}-${form.per}`;
     const nd = JSON.parse(JSON.stringify(data));
-    if (editKey) {
-      nd[editKey.k] = (nd[editKey.k]||[]).filter((_,idx) => idx !== editKey.i);
-    }
-    nd[k] = [...(nd[k]||[]), { t:form.t, s:form.s, r:form.r, h:form.h }];
-    persist(nd);
-    setShowForm(false);
+    if (editKey) nd[editKey.k] = (nd[editKey.k]||[]).filter((_,idx)=>idx!==editKey.i);
+    nd[k] = [...(nd[k]||[]), {t:form.t,s:form.s,r:form.r,h:form.h}];
+    persist(nd); setShowForm(false);
   };
 
   const deleteItem = () => {
     if (!editKey) return;
     const nd = JSON.parse(JSON.stringify(data));
-    nd[editKey.k] = (nd[editKey.k]||[]).filter((_,idx) => idx !== editKey.i);
-    persist(nd);
-    setShowForm(false);
+    nd[editKey.k] = (nd[editKey.k]||[]).filter((_,idx)=>idx!==editKey.i);
+    persist(nd); setShowForm(false);
   };
 
   const handleLogin = async () => {
-    if (!loginForm.email || !loginForm.password) return;
+    if (!loginForm.email||!loginForm.password) return;
     setLoginLoading(true); setLoginError("");
     try {
       await window.__fb.signInWithEmailAndPassword(window.__fb.auth, loginForm.email, loginForm.password);
-      if (rememberMe) localStorage.setItem("ecclesia_email", loginForm.email);
-      else localStorage.removeItem("ecclesia_email");
-      setShowLogin(false); setLoginForm({email:rememberMe?loginForm.email:"", password:""});
+      try { if(rememberMe) localStorage.setItem("ecclesia_email",loginForm.email); else localStorage.removeItem("ecclesia_email"); } catch(e){}
+      setShowLogin(false); setLoginForm(prev=>({...prev,password:""}));
     } catch { setLoginError("이메일 또는 비밀번호가 올바르지 않습니다."); }
     setLoginLoading(false);
   };
 
   const downloadPng = async () => {
     const el = tableRef.current;
-    if (!el || !window.html2canvas) return;
-    const canvas = await html2canvas(el, { scale:2, backgroundColor:"#fff", useCORS:true });
+    if (!el||!window.html2canvas) return;
+    const canvas = await html2canvas(el,{scale:2,backgroundColor:"#fff",useCORS:true});
     const a = document.createElement("a");
     a.href = canvas.toDataURL("image/png");
-    a.download = "에클레시아_시간표.png";
-    a.click();
+    a.download = "에클레시아_시간표.png"; a.click();
   };
 
   const downloadExcel = () => {
     if (!window.XLSX) return;
     const rows = [["시간대","요일","시간","학교명","장소","구분"]];
-    PER.forEach(p => {
-      DAYS.forEach((day,di) => {
-        const k = `${day}-${p.k}`;
-        (data[k]||[]).forEach(e => {
-          rows.push([p.l, DAY_KO[di], e.t, e.s, e.r||"", e.h?"고등학교":"중학교"]);
-        });
-      });
-    });
+    PER.forEach(p => DAYS.forEach((day,di) => {
+      (data[`${day}-${p.k}`]||[]).forEach(e => rows.push([p.l,DAY_KO[di],e.t,e.s,e.r||"",e.h?"고등학교":"중학교"]));
+    }));
     const ws = XLSX.utils.aoa_to_sheet(rows);
     ws["!cols"] = [{wch:8},{wch:8},{wch:14},{wch:16},{wch:24},{wch:8}];
     const wb = XLSX.utils.book_new();
-    XLSX.utils.book_append_sheet(wb, ws, "시간표");
-    XLSX.writeFile(wb, "에클레시아_시간표.xlsx");
+    XLSX.utils.book_append_sheet(wb,ws,"시간표");
+    XLSX.writeFile(wb,"에클레시아_시간표.xlsx");
   };
 
-  const syncLabel = { connected:"실시간 연결됨", disconnected:"연결 안됨", syncing:"저장 중…" }[syncStatus];
+  const syncLabel = {connected:"실시간 연결됨",disconnected:"연결 안됨",syncing:"저장 중…"}[syncStatus];
 
   return (
     <div style={{fontFamily:"-apple-system,'Malgun Gothic',sans-serif",maxWidth:1200,margin:"0 auto"}}>
 
-      {/* 툴바 */}
-      <div className="no-print" style={{display:"flex",alignItems:"center",gap:8,marginBottom:12,flexWrap:"wrap"}}>
-        <strong style={{color:"#1a5c3a",fontSize:16}}>📋 에클레시아 시간표</strong>
-        <span style={{fontSize:12,color:"#555",display:"flex",alignItems:"center"}}>
-          <span className={`sync-dot ${syncStatus}`}/>{syncLabel}
-        </span>
-        {user ? (
-          <>
-            <button className="btn btn-green" onClick={openAdd}>➕ 스케줄 추가</button>
+      {/* 상단 헤더 */}
+      <div className="no-print" style={{display:"flex",alignItems:"center",justifyContent:"space-between",marginBottom:0,flexWrap:"wrap",gap:8}}>
+        <div style={{display:"flex",alignItems:"center",gap:10}}>
+          <span style={{fontSize:22,color:"#1a5c3a"}}>✝</span>
+          <strong style={{color:"#1a5c3a",fontSize:17}}>에클레시아 기도모임</strong>
+          <span style={{fontSize:12,color:"#888",display:"flex",alignItems:"center"}}>
+            <span className={`sync-dot ${syncStatus}`}/>{syncLabel}
+          </span>
+        </div>
+        <div style={{display:"flex",gap:8,alignItems:"center"}}>
+          {user ? (
+            <>
+              <span style={{fontSize:12,color:"#888"}}>{user.email}</span>
+              <button className="btn btn-outline" onClick={()=>window.__fb.signOut(window.__fb.auth)}>로그아웃</button>
+            </>
+          ) : (
+            <button className="btn btn-green" onClick={()=>setShowLogin(true)}>🔐 관리자 로그인</button>
+          )}
+        </div>
+      </div>
+
+      {/* 탭 */}
+      <div className="no-print" style={{borderBottom:"2px solid #e0e8e2",marginBottom:16,display:"flex",gap:0}}>
+        <button className={`tab-btn ${tab==="timetable"?"active":""}`} onClick={()=>setTab("timetable")}>📋 시간표</button>
+        <button className={`tab-btn ${tab==="prayer"?"active":""}`} onClick={()=>setTab("prayer")}>🙏 기도제목</button>
+      </div>
+
+      {/* ── 시간표 탭 ── */}
+      {tab==="timetable" && (
+        <>
+          <div className="no-print" style={{display:"flex",gap:8,marginBottom:12,flexWrap:"wrap"}}>
+            {user && <button className="btn btn-green" onClick={openAdd}>➕ 스케줄 추가</button>}
             <button className="btn btn-outline" onClick={()=>setLogo(!logo)}>{logo?"✓ 로고":"로고 보기"}</button>
             <button className="btn btn-outline" onClick={()=>window.print()}>🖨️ 인쇄</button>
             <button className="btn btn-outline" onClick={downloadPng}>🖼️ PNG 저장</button>
             <button className="btn btn-outline" onClick={downloadExcel}>📊 엑셀 저장</button>
-            <span style={{fontSize:12,color:"#888"}}>{user.email}</span>
-            <button className="btn btn-outline" onClick={()=>window.__fb.signOut(window.__fb.auth)}>로그아웃</button>
-          </>
-        ) : (
-          <>
-            <button className="btn btn-outline" onClick={()=>window.print()}>🖨️ 인쇄</button>
-            <button className="btn btn-outline" onClick={downloadPng}>🖼️ PNG 저장</button>
-            <button className="btn btn-outline" onClick={downloadExcel}>📊 엑셀 저장</button>
-            <button className="btn btn-green" onClick={()=>setShowLogin(true)}>🔐 관리자 로그인</button>
-          </>
-        )}
-      </div>
+          </div>
 
-      {/* 시간표 */}
-      <div ref={tableRef} style={{background:"#fff",borderRadius:12,overflow:"hidden",border:"1px solid #dde5dc",boxShadow:"0 2px 12px rgba(0,0,0,0.07)"}}>
+          <div ref={tableRef} style={{background:"#fff",borderRadius:12,overflow:"hidden",border:"1px solid #dde5dc",boxShadow:"0 2px 12px rgba(0,0,0,0.07)"}}>
+            {/* 헤더 */}
+            <div style={{background:"linear-gradient(135deg,#1a5c3a,#2d8f5e,#3baa70)",padding:"14px 22px",display:"flex",alignItems:"center",justifyContent:"space-between"}}>
+              <div style={{display:"flex",alignItems:"center",gap:12}}>
+                <span style={{fontSize:24,color:"rgba(255,255,255,0.9)"}}>✝</span>
+                <div>
+                  <div style={{fontSize:20,fontWeight:900,color:"#fff",letterSpacing:1}}>에클레시아 기도모임 학교별 시간표</div>
+                  <div style={{fontSize:9,color:"rgba(255,255,255,0.6)",letterSpacing:3,marginTop:2}}>ECCLESIA SCHOOL PRAYER MEETING TIMETABLE</div>
+                </div>
+              </div>
+              {logo && (
+                <div style={{textAlign:"center",background:"rgba(255,255,255,0.1)",border:"1.5px solid rgba(255,255,255,0.2)",borderRadius:10,padding:"6px 18px 5px"}}>
+                  <div style={{fontSize:8,color:"rgba(255,255,255,0.7)",letterSpacing:3}}>분 당 우 리 교 회</div>
+                  <div style={{fontSize:28,fontWeight:700,color:"#fff",fontFamily:"Georgia,serif",lineHeight:1.1}}>
+                    <span style={{color:"#7DDFB0"}}>:</span>Deligh<span style={{color:"#7DDFB0",fontSize:22}}>†</span>
+                  </div>
+                  <div style={{fontSize:9,color:"#fff",fontWeight:700,letterSpacing:4,background:"rgba(125,223,176,0.25)",padding:"2px 10px",borderRadius:8,marginTop:2}}>송림청소년부</div>
+                </div>
+              )}
+            </div>
 
-        {/* 헤더 */}
-        <div style={{background:"linear-gradient(135deg,#1a5c3a,#2d8f5e,#3baa70)",padding:"14px 22px",display:"flex",alignItems:"center",justifyContent:"space-between"}}>
-          <div style={{display:"flex",alignItems:"center",gap:12}}>
-            <span style={{fontSize:24,color:"rgba(255,255,255,0.9)"}}>✝</span>
-            <div>
-              <div style={{fontSize:20,fontWeight:900,color:"#fff",letterSpacing:1}}>에클레시아 기도모임 학교별 시간표</div>
-              <div style={{fontSize:9,color:"rgba(255,255,255,0.6)",letterSpacing:3,marginTop:2}}>ECCLESIA SCHOOL PRAYER MEETING TIMETABLE</div>
+            {/* 테이블 */}
+            <div style={{padding:"8px 8px 10px",overflowX:"auto"}}>
+              <table style={{width:"100%",borderCollapse:"separate",borderSpacing:3,tableLayout:"fixed",minWidth:640}}>
+                <thead>
+                  <tr>
+                    <th style={{width:42}}/>
+                    {DAY_EN.map(d=>(
+                      <th key={d} style={{background:"#e4f0e8",color:"#1a5c3a",fontWeight:800,fontSize:13,letterSpacing:1,padding:"10px 4px",borderRadius:6,textAlign:"center",border:"1px solid #c0dac8"}}>
+                        {d}
+                      </th>
+                    ))}
+                  </tr>
+                </thead>
+                <tbody>
+                  {PER.map(p=>(
+                    <tr key={p.k}>
+                      <td style={{writingMode:"vertical-lr",textOrientation:"upright",fontWeight:900,fontSize:14,letterSpacing:6,textAlign:"center",padding:"6px 2px",borderRadius:6,color:"#fff",background:p.c,width:42}}>{p.l}</td>
+                      {DAYS.map(day=>{
+                        const k=`${day}-${p.k}`, ent=data[k]||[];
+                        return (
+                          <td key={k} style={{verticalAlign:"top",padding:"5px 6px",borderRadius:6,background:ent.length?"#f8fcf9":"#f4f6f4",border:ent.length?"1px solid #dceae0":"1px dashed #d5ddd5"}}>
+                            {ent.map((e,i)=>(
+                              <div key={i} onClick={ev=>openEdit(k,i,ev)}
+                                style={{marginBottom:i<ent.length-1?5:0,paddingBottom:i<ent.length-1?5:0,borderBottom:i<ent.length-1?"1px solid #e4ede6":"none",borderRadius:4,padding:"3px 4px",lineHeight:1.65,cursor:user?"pointer":"default"}}
+                                onMouseEnter={ev=>{if(user)ev.currentTarget.style.background="#dff0e5";}}
+                                onMouseLeave={ev=>ev.currentTarget.style.background="transparent"}>
+                                <span style={{fontWeight:700,fontSize:12,color:"#2a7a50"}}>{e.t}&nbsp;</span>
+                                <span style={{fontWeight:800,fontSize:15,color:e.h?"#1B3A6B":"#C0390A"}}>{e.s}</span>
+                                {e.r&&<span style={{fontSize:12,color:"#7a9a86"}}> {e.r}</span>}
+                              </div>
+                            ))}
+                            {!ent.length&&user&&<div style={{color:"#ccc",fontSize:12,textAlign:"center",padding:6}}>＋</div>}
+                          </td>
+                        );
+                      })}
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+
+            {/* 풋터 */}
+            <div style={{background:"#f4f8f5",borderTop:"1px solid #d0e8d8",padding:"8px 22px",display:"flex",justifyContent:"space-between",alignItems:"center",fontSize:12,color:"#5a7a66"}}>
+              <span>✝ 학교 안에서 모여 기도하는 학생들을 위해 함께 기도해 주세요</span>
+              <div style={{display:"flex",gap:14}}>
+                <span style={{display:"flex",alignItems:"center",gap:5}}><span style={{width:9,height:9,borderRadius:2,background:"#C0390A",display:"inline-block"}}/>중학교</span>
+                <span style={{display:"flex",alignItems:"center",gap:5}}><span style={{width:9,height:9,borderRadius:2,background:"#1B3A6B",display:"inline-block"}}/>고등학교</span>
+              </div>
             </div>
           </div>
-          {logo && (
-            <div style={{textAlign:"center",background:"rgba(255,255,255,0.1)",border:"1.5px solid rgba(255,255,255,0.2)",borderRadius:10,padding:"6px 18px 5px"}}>
-              <div style={{fontSize:8,color:"rgba(255,255,255,0.7)",letterSpacing:3}}>분 당 우 리 교 회</div>
-              <div style={{fontSize:28,fontWeight:700,color:"#fff",fontFamily:"Georgia,serif",lineHeight:1.1}}>
-                <span style={{color:"#7DDFB0"}}>:</span>Deligh<span style={{color:"#7DDFB0",fontSize:22}}>†</span>
+
+          {/* 스케줄 추가/수정 모달 */}
+          {showForm && user && (
+            <div style={{position:"fixed",top:0,left:0,right:0,bottom:0,background:"rgba(0,0,0,0.5)",display:"flex",alignItems:"center",justifyContent:"center",zIndex:999}} onClick={()=>setShowForm(false)}>
+              <div onClick={e=>e.stopPropagation()} style={{background:"#fff",borderRadius:16,padding:26,width:370,boxShadow:"0 20px 60px rgba(0,0,0,0.25)"}}>
+                <div style={{fontSize:17,fontWeight:800,color:"#1a5c3a",marginBottom:18}}>{editKey?"✏️ 스케줄 수정":"➕ 스케줄 추가"}</div>
+                <div style={{display:"grid",gridTemplateColumns:"1fr 1fr",gap:12,marginBottom:12}}>
+                  <div>
+                    <div style={{fontSize:12,fontWeight:700,color:"#555",marginBottom:5}}>요일</div>
+                    <select value={form.day} onChange={e=>setForm({...form,day:e.target.value})}>
+                      {DAYS.map((d,i)=><option key={d} value={d}>{DAY_KO[i]}</option>)}
+                    </select>
+                  </div>
+                  <div>
+                    <div style={{fontSize:12,fontWeight:700,color:"#555",marginBottom:5}}>시간대</div>
+                    <select value={form.per} onChange={e=>setForm({...form,per:e.target.value})}>
+                      {PER.map(p=><option key={p.k} value={p.k}>{p.l}</option>)}
+                    </select>
+                  </div>
+                </div>
+                {[{l:"시간",k:"t",p:"예: 8:00-8:30"},{l:"학교명",k:"s",p:"예: 소명고"},{l:"장소",k:"r",p:"예: (음악실)"}].map(f=>(
+                  <div key={f.k} style={{marginBottom:12}}>
+                    <div style={{fontSize:12,fontWeight:700,color:"#555",marginBottom:5}}>{f.l}</div>
+                    <input type="text" value={form[f.k]} onChange={e=>setForm({...form,[f.k]:e.target.value})} placeholder={f.p}/>
+                  </div>
+                ))}
+                <label style={{fontSize:14,fontWeight:600,color:"#333",display:"flex",alignItems:"center",gap:9,marginBottom:18,cursor:"pointer"}}>
+                  <input type="checkbox" checked={!!form.h} onChange={e=>setForm({...form,h:e.target.checked?1:0})} style={{width:17,height:17,accentColor:"#1B3A6B"}}/>
+                  고등학교 (남색으로 표시)
+                </label>
+                <div style={{display:"flex",gap:8}}>
+                  <button className="btn btn-green" onClick={saveForm} disabled={!form.t||!form.s} style={{flex:1,padding:"10px",fontSize:14,opacity:form.t&&form.s?1:.45}}>{editKey?"수정 완료":"추가하기"}</button>
+                  {editKey&&<button className="btn btn-red" onClick={deleteItem} style={{padding:"10px 14px",fontSize:14}}>삭제</button>}
+                  <button className="btn btn-outline" onClick={()=>setShowForm(false)} style={{padding:"10px 14px",fontSize:14}}>취소</button>
+                </div>
               </div>
-              <div style={{fontSize:9,color:"#fff",fontWeight:700,letterSpacing:4,background:"rgba(125,223,176,0.25)",padding:"2px 10px",borderRadius:8,marginTop:2}}>송림청소년부</div>
             </div>
           )}
-        </div>
-
-        {/* 테이블 */}
-        <div style={{padding:"8px 8px 10px",overflowX:"auto"}}>
-          <table style={{width:"100%",borderCollapse:"separate",borderSpacing:3,tableLayout:"fixed",minWidth:640}}>
-            <thead>
-              <tr>
-                <th style={{width:42}}/>
-                {DAY_EN.map((d,i)=>(
-                  <th key={d} style={{background:"#e4f0e8",color:"#1a5c3a",fontWeight:800,fontSize:13,letterSpacing:1,padding:"10px 4px",borderRadius:6,textAlign:"center",border:"1px solid #c0dac8"}}>
-                    <div style={{fontSize:13,letterSpacing:1}}>{d}</div>
-                  </th>
-                ))}
-              </tr>
-            </thead>
-            <tbody>
-              {PER.map(p=>(
-                <tr key={p.k}>
-                  <td style={{writingMode:"vertical-lr",textOrientation:"upright",fontWeight:900,fontSize:14,letterSpacing:6,textAlign:"center",padding:"6px 2px",borderRadius:6,color:"#fff",background:p.c,width:42}}>{p.l}</td>
-                  {DAYS.map(day=>{
-                    const k=`${day}-${p.k}`, ent=data[k]||[];
-                    return (
-                      <td key={k} style={{verticalAlign:"top",padding:"5px 6px",borderRadius:6,background:ent.length?"#f8fcf9":"#f4f6f4",border:ent.length?"1px solid #dceae0":"1px dashed #d5ddd5"}}>
-                        {ent.map((e,i)=>(
-                          <div key={i}
-                            onClick={ev=>openEdit(k,i,ev)}
-                            style={{marginBottom:i<ent.length-1?5:0,paddingBottom:i<ent.length-1?5:0,borderBottom:i<ent.length-1?"1px solid #e4ede6":"none",borderRadius:4,padding:"3px 4px",lineHeight:1.65,cursor:user?"pointer":"default",transition:"background .12s"}}
-                            onMouseEnter={ev=>{ if(user) ev.currentTarget.style.background="#dff0e5"; }}
-                            onMouseLeave={ev=>ev.currentTarget.style.background="transparent"}>
-                            <span style={{fontWeight:700,fontSize:12,color:"#2a7a50"}}>{e.t}&nbsp;</span>
-                            <span style={{fontWeight:800,fontSize:15,color:e.h?"#1B3A6B":"#C0390A"}}>{e.s}</span>
-                            {e.r&&<span style={{fontSize:12,color:"#7a9a86"}}> {e.r}</span>}
-                          </div>
-                        ))}
-                        {!ent.length&&user&&<div style={{color:"#ccc",fontSize:12,textAlign:"center",padding:6}}>＋</div>}
-                      </td>
-                    );
-                  })}
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-
-        {/* 풋터 */}
-        <div style={{background:"#f4f8f5",borderTop:"1px solid #d0e8d8",padding:"8px 22px",display:"flex",justifyContent:"space-between",alignItems:"center",fontSize:12,color:"#5a7a66"}}>
-          <span>✝ 학교 안에서 모여 기도하는 학생들을 위해 함께 기도해 주세요</span>
-          <div style={{display:"flex",gap:14}}>
-            <span style={{display:"flex",alignItems:"center",gap:5}}><span style={{width:9,height:9,borderRadius:2,background:"#C0390A",display:"inline-block"}}/>중학교</span>
-            <span style={{display:"flex",alignItems:"center",gap:5}}><span style={{width:9,height:9,borderRadius:2,background:"#1B3A6B",display:"inline-block"}}/>고등학교</span>
-          </div>
-        </div>
-      </div>
-
-      {/* ── 스케줄 추가/수정 모달 ── */}
-      {showForm && user && (
-        <div style={{position:"fixed",top:0,left:0,right:0,bottom:0,background:"rgba(0,0,0,0.5)",display:"flex",alignItems:"center",justifyContent:"center",zIndex:999}} onClick={()=>setShowForm(false)}>
-          <div onClick={e=>e.stopPropagation()} style={{background:"#fff",borderRadius:16,padding:26,width:370,boxShadow:"0 20px 60px rgba(0,0,0,0.25)"}}>
-            <div style={{fontSize:17,fontWeight:800,color:"#1a5c3a",marginBottom:18}}>{editKey?"✏️ 스케줄 수정":"➕ 스케줄 추가"}</div>
-
-            <div style={{display:"grid",gridTemplateColumns:"1fr 1fr",gap:12,marginBottom:12}}>
-              <div>
-                <div style={{fontSize:12,fontWeight:700,color:"#555",marginBottom:5}}>요일</div>
-                <select value={form.day} onChange={e=>setForm({...form,day:e.target.value})}>
-                  {DAYS.map((d,i)=><option key={d} value={d}>{DAY_KO[i]}</option>)}
-                </select>
-              </div>
-              <div>
-                <div style={{fontSize:12,fontWeight:700,color:"#555",marginBottom:5}}>시간대</div>
-                <select value={form.per} onChange={e=>setForm({...form,per:e.target.value})}>
-                  {PER.map(p=><option key={p.k} value={p.k}>{p.l}</option>)}
-                </select>
-              </div>
-            </div>
-
-            {[{l:"시간",k:"t",p:"예: 8:00-8:30"},{l:"학교명",k:"s",p:"예: 소명고"},{l:"장소",k:"r",p:"예: (음악실)"}].map(f=>(
-              <div key={f.k} style={{marginBottom:12}}>
-                <div style={{fontSize:12,fontWeight:700,color:"#555",marginBottom:5}}>{f.l}</div>
-                <input type="text" value={form[f.k]} onChange={e=>setForm({...form,[f.k]:e.target.value})} placeholder={f.p}/>
-              </div>
-            ))}
-
-            <label style={{fontSize:14,fontWeight:600,color:"#333",display:"flex",alignItems:"center",gap:9,marginBottom:18,cursor:"pointer"}}>
-              <input type="checkbox" checked={!!form.h} onChange={e=>setForm({...form,h:e.target.checked?1:0})} style={{width:17,height:17,accentColor:"#1B3A6B"}}/>
-              고등학교 (남색으로 표시)
-            </label>
-
-            <div style={{display:"flex",gap:8}}>
-              <button className="btn btn-green" onClick={saveForm} disabled={!form.t||!form.s} style={{flex:1,padding:"10px",fontSize:14,opacity:form.t&&form.s?1:.45}}>
-                {editKey?"수정 완료":"추가하기"}
-              </button>
-              {editKey && <button className="btn btn-red" onClick={deleteItem} style={{padding:"10px 14px",fontSize:14}}>삭제</button>}
-              <button className="btn btn-outline" onClick={()=>setShowForm(false)} style={{padding:"10px 14px",fontSize:14}}>취소</button>
-            </div>
-          </div>
-        </div>
+        </>
       )}
 
-      {/* ── 로그인 모달 ── */}
+      {/* ── 기도제목 탭 ── */}
+      {tab==="prayer" && (
+        <PrayerView data={data} user={user} prayers={prayers} setPrayers={setPrayers} persistPrayers={persistPrayers}/>
+      )}
+
+      {/* 로그인 모달 */}
       {showLogin && (
         <div style={{position:"fixed",top:0,left:0,right:0,bottom:0,background:"rgba(0,0,0,0.5)",display:"flex",alignItems:"center",justifyContent:"center",zIndex:1000}} onClick={()=>setShowLogin(false)}>
           <div onClick={e=>e.stopPropagation()} style={{background:"#fff",borderRadius:16,padding:28,width:340,boxShadow:"0 20px 60px rgba(0,0,0,0.25)"}}>
             <div style={{fontSize:17,fontWeight:800,color:"#1a5c3a",marginBottom:4}}>🔐 관리자 로그인</div>
             <div style={{fontSize:13,color:"#999",marginBottom:20}}>편집 권한이 있는 계정으로 로그인하세요</div>
-            <div style={{marginBottom:13}}>
+            <div style={{marginBottom:12}}>
               <div style={{fontSize:12,fontWeight:700,color:"#555",marginBottom:5}}>이메일</div>
               <input type="email" value={loginForm.email} onChange={e=>setLoginForm({...loginForm,email:e.target.value})} placeholder="admin@example.com"/>
             </div>
-            <div style={{marginBottom:18}}>
+            <div style={{marginBottom:14}}>
               <div style={{fontSize:12,fontWeight:700,color:"#555",marginBottom:5}}>비밀번호</div>
               <input type="password" value={loginForm.password} onChange={e=>setLoginForm({...loginForm,password:e.target.value})} onKeyDown={e=>e.key==="Enter"&&handleLogin()} placeholder="••••••••"/>
             </div>
-            {loginError && <div style={{fontSize:13,color:"#dc3545",marginBottom:13}}>{loginError}</div>}
+            {loginError&&<div style={{fontSize:13,color:"#dc3545",marginBottom:12}}>{loginError}</div>}
             <label style={{fontSize:13,fontWeight:600,color:"#555",display:"flex",alignItems:"center",gap:8,marginBottom:16,cursor:"pointer"}}>
               <input type="checkbox" checked={rememberMe} onChange={e=>setRememberMe(e.target.checked)} style={{width:15,height:15,accentColor:"#1a5c3a"}}/>
               이메일 저장
             </label>
             <div style={{display:"flex",gap:8}}>
-              <button className="btn btn-green" onClick={handleLogin} disabled={loginLoading} style={{flex:1,padding:"10px",fontSize:14}}>
-                {loginLoading?"로그인 중…":"로그인"}
-              </button>
+              <button className="btn btn-green" onClick={handleLogin} disabled={loginLoading} style={{flex:1,padding:"10px",fontSize:14}}>{loginLoading?"로그인 중…":"로그인"}</button>
               <button className="btn btn-outline" onClick={()=>setShowLogin(false)} style={{padding:"10px 16px",fontSize:14}}>취소</button>
             </div>
           </div>
